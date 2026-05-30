@@ -2,99 +2,54 @@
 set -e
 export DEBIAN_FRONTEND=noninteractive
 
+# ===== WARNA =====
 GREEN="\e[32m"
 CYAN="\e[36m"
 YELLOW="\e[33m"
 RED="\e[31m"
 RESET="\e[0m"
 
+# ===== BOX =====
 clear
-echo -e "${CYAN}"
-echo "======================================"
-echo "   Minecraft Server Installer"
-echo "======================================"
-echo -e "${RESET}"
-
+echo -e "${CYAN}╔══════════════════════════════════════╗"
+echo -e "║   Minecraft Server Installer        ║"
+echo -e "╚══════════════════════════════════════╝${RESET}"
+echo ""
 echo -e "${YELLOW}[1] Java Server"
 echo "[2] Bedrock Server${RESET}"
 echo ""
-read -rp "Select Server Type [1-2]: " SERVER_TYPE
+read -rp "Pilih tipe server [1-2]: " SERVER_TYPE
 
-echo -e "${CYAN}> Updating system...${RESET}"
+echo -e "\n${CYAN}> Memperbarui sistem...${RESET}"
 sudo apt update -qq
 sudo apt upgrade -y -qq
 
-echo -e "${CYAN}> Installing dependencies...${RESET}"
+echo -e "${CYAN}> Memasang dependensi dasar...${RESET}"
 sudo apt install -y -qq curl wget dos2unix python3-pip screen
 
-# ================= JAVA SERVER =================
 if [[ "$SERVER_TYPE" == "1" ]]; then
-    echo -e "${CYAN}> Installing SDKMAN...${RESET}"
-    curl -s https://get.sdkman.io | bash >/dev/null
-    source "$HOME/.sdkman/bin/sdkman-init.sh"
-
-    echo ""
-    echo -e "${CYAN}Select Java Version:${RESET}"
-    echo ""
-    echo -e "${YELLOW}[1] JDK 21  ${RESET}- Minecraft 1.20.6+"
-    echo -e "${YELLOW}[2] JDK 17  ${RESET}- Minecraft 1.18 – 1.20.5"
-    echo -e "${YELLOW}[3] JDK 8   ${RESET}- Minecraft 1.16.5 & below"
-    echo ""
-
-    read -rp "Select JDK [1-3]: " JDK_CHOICE
-
-    case "$JDK_CHOICE" in
-        1)
-            JAVA_VERSION="21.0.2-open"
-            ;;
-        2)
-            JAVA_VERSION="17.0.18-tem"
-            ;;
-        3)
-            JAVA_VERSION="8.0.472-tem"
-            ;;
-        *)
-            echo -e "${RED}> Invalid choice, using JDK 21 (default)${RESET}"
-            JAVA_VERSION="21.0.2-open"
-            ;;
-    esac
-
-    echo -e "${CYAN}> Installing Java ${JAVA_VERSION}...${RESET}"
-    sdk install java "$JAVA_VERSION"
-    sdk default java "$JAVA_VERSION"
-
-    echo -e "${GREEN}> Java installed & set as default${RESET}"
-
-    echo ""
-    echo -e "${CYAN}> Installing Java Minecraft Server...${RESET}"
+    # ===== JAVA SERVER =====
     bash <(curl -s https://raw.githubusercontent.com/hapis1703/minecraftserver/main/installJava)
 
-    echo ""
-    read -rp "Install Geyser (Cross-play)? [Y/n]: " GEYSER
-    GEYSER=${GEYSER:-Y}
-    [[ "$GEYSER" =~ ^[Yy]$ ]] && \
-        bash <(curl -s https://raw.githubusercontent.com/hapis1703/minecraftserver/main/installGeyser)
-
-# ================= BEDROCK SERVER =================
 elif [[ "$SERVER_TYPE" == "2" ]]; then
+    # ===== BEDROCK SERVER =====
     bash <(curl -s https://raw.githubusercontent.com/hapis1703/minecraftserver/main/installBedrock)
-
 else
-    echo -e "${RED}> Invalid selection${RESET}"
+    echo -e "${RED}> Pilihan tidak valid${RESET}"
     exit 1
 fi
 
-# ================= START / STOP =================
+# ===== START/STOP SCRIPTS =====
 cd server
 wget -q https://github.com/hapis1703/minecraftserver/raw/main/start -O start
 wget -q https://github.com/hapis1703/minecraftserver/raw/main/stop -O stop
 chmod +x start stop
 dos2unix start stop >/dev/null
 
-# ================= AFK TOOL =================
+# ===== AFK TOOL =====
 pip3 install -q bpytop
 
 echo ""
-echo -e "${GREEN}✔ Installation completed successfully${RESET}"
-echo -e "${CYAN}Use ./start to run the server${RESET}"
+echo -e "${GREEN}✔ Instalasi selesai${RESET}"
+echo -e "${CYAN}Gunakan ./start untuk menjalankan server${RESET}"
 echo ""
