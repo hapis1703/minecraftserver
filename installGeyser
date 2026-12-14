@@ -1,59 +1,118 @@
 #!/bin/bash
-
+# Installer GeyserMC: Standalone (separate systemd service) atau Plugin (Paper/Spigot)
+# Pemakaian: bash installGeyser [NamaServer]   (default: nama folder saat ini)
+# Env: SERVER_NAME, SERVER_DIR, GEYSER_TYPE=1|2
 set -e
 export DEBIAN_FRONTEND=noninteractive
+REPO="${REPO:-https://raw.githubusercontent.com/hapis1703/minecraftserver/main}"
+BASE_DIR="${BASE_DIR:-/opt/minecraft}"
 
-# ===== COLORS =====
-GREEN="\e[32m"
-CYAN="\e[36m"
-YELLOW="\e[33m"
-RED="\e[31m"
-RESET="\e[0m"
+GREEN="\e[32m"; CYAN="\e[36m"; YELLOW="\e[33m"; RED="\e[31m"; RESET="\e[0m"
+SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 
 clear
-
 echo -e "${CYAN}"
 echo "======================================"
 echo "        GeyserMC Installer"
 echo "======================================"
 echo -e "${RESET}"
 
-echo -e "${CYAN}> Updating system...${RESET}"
-sudo apt update -qq
+# ===== TENTUKAN SERVER (argumen opsional) =====
+SERVER_NAME="${1:-${SERVER_NAME:-$(basename "$PWD")}}"
+SERVER_NAME=$(echo "$SERVER_NAME" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9-')
+[ -z "$SERVER_NAME" ] && SERVER_NAME="survival"
+SERVER_DIR="${SERVER_DIR:-$BASE_DIR/$SERVER_NAME}"
 
-cd server || {
-    echo -e "${RED}> Server directory not found${RESET}"
+if [ ! -d "$SERVER_DIR" ]; then
+    echo -e "${RED}> Server directory tidak ditemukan: $SERVER_DIR${RESET}"
+    echo -e "${YELLOW}> Buat server dulu: bash <(curl -s $REPO/install)${RESET}"
     exit 1
-}
+fi
+export SERVER_NAME SERVER_DIR
+
+echo -e "${CYAN}> Target : $SERVER_DIR${RESET}"
+$SUDO apt update -qq >/dev/null 2>&1 || true
 
 echo ""
-echo -e "${CYAN}Select Geyser installation type:${RESET}"
+echo -e "${CYAN}Pilih tipe Geyser:${RESET}"
 echo ""
-echo -e "${YELLOW}[1] Standalone${RESET}  - Runs as separate service"
-echo -e "${YELLOW}[2] Plugin${RESET}     - Paper / Spigot only"
+echo -e "${YELLOW}[1] Standalone${RESET}  - Berjalan sebagai service terpisah"
+echo -e "${YELLOW}[2] Plugin${RESET}     - Khusus Paper/Spigot (lebih ringan)"
 echo ""
 
-read -rp "Enter choice [1-2]: " GEYSER_TYPE
-GEYSER_TYPE=${GEYSER_TYPE:-1}
-
-echo ""
-echo -e "${CYAN}> Installing Geyser...${RESET}"
-
-if [[ "$GEYSER_TYPE" == "2" ]]; then
-    echo -e "${GREEN}> Installing Geyser Plugin${RESET}"
-    mkdir -p plugins
-    wget -q \
-        https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/spigot \
-        -O plugins/geyser.jar
-else
-    echo -e "${GREEN}> Installing Geyser Standalone${RESET}"
-    mkdir -p geyser
-    wget -q \
-        https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/standalone \
-        -O geyser/geyser.jar
+GEYSER_TYPE="${GEYSER_TYPE:-}"
+if [ -z "$GEYSER_TYPE" ]; then
+    read -rp "Pilihan [1-2]: " GEYSER_TYPE
+    GEYSER_TYPE=${GEYSER_TYPE:-1}
 fi
 
 echo ""
-echo -e "${GREEN}✔ Geyser installation completed${RESET}"
-echo -e "${CYAN}Use ./start to launch Geyser${RESET}"
+echo -e "${CYAN}> Memasang Geyser...${RESET}"
+
+if [[ "$GEYSER_TYPE" == "2" ]]; then
+    echo -e "${GREEN}> Memasang Geyser Plugin${RESET}"
+    $SUDO mkdir -p "$SERVER_DIR/plugins"
+    $SUDO wget -q \
+        https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/spigot \
+        -O "$SERVER_DIR/plugins/geyser.jar"
+    $SUDO chown -R minecraft:minecraft "$SERVER_DIR/plugins"
+    echo "plugin" | $SUDO tee "$SERVER_DIR/.mcgeyser" >/dev/null
+else
+    echo -e "${GREEN}> Memasang Geyser Standalone${RESET}"
+    $SUDO mkdir -p "$SERVER_DIR/geyser"
+    $SUDO wget -q \
+        https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/standalone \
+        -O "$SERVER_DIR/geyser/geyser.jar"
+    $SUDO chown -R minecraft:minecraft "$SERVER_DIR/geyser"
+    echo "standalone" | $SUDO tee "$SERVER_DIR/.mcgeyser" >/dev/null
+
+    # JDK untuk Geyser: pakai Java dari SDKMAN user minecraft
+    MC_HOME=$(getent passwd minecraft | cut -d: -f6); [ -z "$MC_HOME" ] && MC_HOME=/home/minecraft
+    JAVA_BIN=""
+    for v in 21.0.2-open 17.0.18-tem; do
+        [ -x "$MC_HOME/.sdkman/candidates/java/$v/bin/java" ] && JAVA_BIN="$MC_HOME/.sdkman/candidates/java/$v/bin/java" && break
+    done
+    if [ -z "$JAVA_BIN" ]; then
+        echo -e "${CYAN}> Memasang JDK 21 untuk Geyser...${RESET}"
+        if [ ! -s "$MC_HOME/.sdkman/bin/sdkman-init.sh" ]; then
+            $SUDO -u minecraft bash -c 'curl -s "https://get.sdkman.io" | bash >/dev/null'
+        fi
+        $SUDO -u minecraft bash -c 'source "$HOME/.sdkman/bin/sdkman-init.sh"; sdk install java 21.0.2-open >/dev/null'
+        JAVA_BIN="$MC_HOME/.sdkman/candidates/java/21.0.2-open/bin/java"
+    fi
+
+    # RAM Geyser: max(input, 1G)
+    G_RAM="1G"
+    if [ -n "${GEYSER_RAM:-}" ]; then G_RAM="$GEYSER_RAM"; fi
+
+    cat <<EOF | $SUDO tee "/etc/systemd/system/geyser-$SERVER_NAME.service" >/dev/null
+[Unit]
+Description=GeyserMC standalone ($SERVER_NAME)
+After=network.target
+
+[Service]
+Type=simple
+User=minecraft
+WorkingDirectory=$SERVER_DIR/geyser
+ExecStart=$JAVA_BIN -Xms512M -Xmx$G_RAM -jar $SERVER_DIR/geyser/geyser.jar nogui
+Restart=on-failure
+RestartSec=10
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    $SUDO systemctl daemon-reload
+    $SUDO systemctl enable --now "geyser-$SERVER_NAME" >/dev/null 2>&1 || true
+fi
+
+echo ""
+echo -e "${GREEN}✔ Geyser selesai terpasang untuk '$SERVER_NAME'${RESET}"
+if [[ "$GEYSER_TYPE" == "2" ]]; then
+    echo -e "${CYAN}> Restart server utama: cd $SERVER_DIR && ./start${RESET}"
+else
+    echo -e "${CYAN}> Log Geyser: journalctl -u geyser-$SERVER_NAME -f${RESET}"
+fi
 echo ""

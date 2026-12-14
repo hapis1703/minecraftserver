@@ -1,170 +1,99 @@
-# Minecraft Cloud Shell (or anywhere cloud services) Tutorial & Info
+# Minecraft VPS (Ubuntu) — Multi-Server, systemd, playit.gg tunnel
 
-In this project, we'll teach you host your very own Java/Bedrock Minecraft Server using `Google Cloud Shell`. This works under `Ubuntu/Debian` based Linux operation system. This project requires **NO CREDIT CARD** and the whole project is entirely **FREE**! You can make a server without costing you anything.
+Host banyak server Minecraft dalam satu VPS Ubuntu:
+tiap server = folder sendiri di `/opt/minecraft/<nama>`, service systemd sendiri
+(`minecraft-<nama>`), port sendiri. Satu agent **playit.gg** global melayani semua tunnel.
 
-**The following features are added into this project are:**
+## Instalasi
 
-- Only support Vanilla & Paper (Based on https://mcutils.com API)
-- Clean & Friendly Interface
-- Support with Vanilla Bedrock Server (Latest Version)
-- Added Server Management
-- Easy to use (Easier functional scripts)
-- Instant EULA script setup _(Completely skipping this part whice makes it easier)_
-- Instant and Faster Server Installation _(It would probably take you like approx 40 seconds to setup a server)_
-
-## Need help?
-
-> [**Submit any Issues here**](https://github.com/hapis1703/minecraftserver/issues)
-
-### Server Specs:
-
-- **OS:** Debian GNU/Linux 10 (buster) x86_64
-- **RAM:** 8GB to 16GB
-- **Location:** Based on your physical location.
-- **Storage:** Approx 5GB
-- **CPU:** AMD EPYC (2) 7B12 @ 2.249GHz or Intel Xeon (4) @ 2.199GHz
-
-### Service Used:
-
-- [playit.gg](https://playit.gg)
-- [SDKMAN](https://sdkman.io)
-- [Google Cloud Shell](https://cloud.google.com/shell)
-
-## Installation
-
-- Activate a [Google Cloud Shell](https://console.cloud.google.com/)
-- Run Installation Script:
-
-```
+```bash
 bash <(curl -s https://raw.githubusercontent.com/hapis1703/minecraftserver/main/install)
 ```
 
-Follow the installation step shown in the console
+Pilih tipe: Java (Vanilla / Paper / Purpur / Fabric / Velocity-proxy) atau Bedrock.
+Tiap server bisa beda tipe, beda versi, beda RAM — tanpa konflik port (auto-increment).
 
-- Go to your server directory:
+Non-interaktif:
 
-```
-cd server
-```
-
-- Start your server:
-
-```
-./start
+```bash
+SERVER_NAME=survival SERVER_TYPE=java JAVA_TYPE=paper RAM=4G bash <(curl -s https://raw.githubusercontent.com/hapis1703/minecraftserver/main/installJava)
+SERVER_NAME=bedrock1 SERVER_TYPE=bedrock bash <(curl -s https://raw.githubusercontent.com/hapis1703/minecraftserver/main/installBedrock)
 ```
 
-## Join your server
+Auto-update mingguan (Senin 05:00, restart otomatis): `AUTO_UPDATE=1` saat install.
 
-- To join your server, start your server by doing: `./start` _(If you haven't started it yet)_ and do this command:
+## Struktur per server (`/opt/minecraft/<nama>`)
 
-```
-screen -r playit
-```
+| File meta | Isi |
+|---|---|
+| `.mcname` | nama server |
+| `.mctype` | vanilla / paper / purpur / fabric / velocity / bedrock |
+| `.mcversion` | versi terpasang |
+| `.mcport` | port server ini |
+| `.mcmem` / `.mcxms` | alokasi RAM |
+| `.mcjava` | versi JDK (SDKMAN id) |
+| `.mcgeyser` | `standalone` / `plugin` / tidak ada |
 
-- Now click the **Claim URL** and it should show you your host IP and Tunnel Server.
-- Once your in that page, scroll down and click **Add Tunnel** on Minecraft Java/Bedrock and next to the **Local server address**, click **Add**.
-- Now copy the generated dedicated IP something along with `auto.playit.gg` and copy it into the Server Address in Minecraft and now you can play the server.
+Script helper terpasang di tiap folder: `./start`, `./stop`, `./update`, `./backup`.
 
-## Accessing Server Console
+## Operasi harian (per server)
 
-- To access the server console, run this command:
-
-```
-screen -r server
-```
-
-To completely stop the server, you can do `./stop` on the console or do `exit` or `stop` on the Minecraft console
-
-## Detaching Screen/Session
-
-- To detach the screen you can do it using the following keyboard shortcut
-  `CTRL + A` then press `D`
-
-## Cracked Launcher
-
-- If you're using cracked version of **Minecraft Java Edition**
-
-- Go to `server.properties` and find the properties `online-mode`:
-
-```
-nano server.properties
+```bash
+cd /opt/minecraft/<nama>
+./start                          # systemctl start minecraft-<nama> (+ geyser-nya bila ada)
+./stop                           # systemctl stop (playit TIDAK ikut mati)
+./backup                         # tar.gz world+config -> ./backups/ (retensi 7, cron harian 04:00)
+./update                         # cek versi terbaru (exit 1 bila ada update)
+./update --apply                 # download versi terbaru, restart
+journalctl -u minecraft-<nama> -f   # konsol / log
 ```
 
-- Change it from `true` to `false`
+Status semua: `systemctl list-units 'minecraft-*'`
 
-```
-online-mode=false
-```
+## Jaringan (playit.gg dipertahankan)
 
-- Save and exit the file by pressing `CTRL + X` then press `Y` and press `Enter` exit the text editor.
+- Service global `playit` (user `minecraft`) — 1 agent, banyak tunnel.
+- Klaim agent: `journalctl -u playit -f` → klik Claim URL → **Add Tunnel**
+  per server pada port lokalnya (`cat .mcport`).
+- Firewall VPS (ufw) dibuka: 22/tcp (SSH), 25565/tcp, 25577/tcp (Velocity), 19132/udp (Bedrock+Geyser).
 
-- Restart your server
+## GeyserMC
 
-## Access Server Files
-
-If you want to access your server files, go to `Open Editor` on the top right.
-
-- Once you there, if you don't see any folders on the left side, you can `Open Folder` and pick `server` to view and modify anything inside.
-- If you made any changes on your server, restart your server.
-  After you restarted your server, all the changes are saved into your server.
-
-## Supported Server Type:
-
-Minecraft Java Edition:
-
-- **Paper**
-- **Vanilla**
-
-Minecraft Bedrock Edition:
-
-- **Vanilla**
-
-_(We'll add more server type in this project soon!)_
-
-## Restart the Server
-
-If you don't know how to restart the server, here is the step.
-
-- Go to `server` directory and do this command.
-- Stop the server mean you stop both the Minecraft Server and Playit.gg:
-
-```
-./stop
+```bash
+bash <(curl -s https://raw.githubusercontent.com/hapis1703/minecraftserver/main/installGeyser) <nama-server>
 ```
 
-- And now start your server again:
+- **[1] Standalone** → service `geyser-<nama>` (RAM 1G, `GEYSER_RAM=2G` untuk override)
+- **[2] Plugin** → `plugins/geyser.jar` (Paper/Spigot/Purpur; ikut start server)
 
-```
-./start
-```
+## Pilihan tipe Java
 
-Now your server has fully restarted.
+| Tipe | Catatan |
+|---|---|
+| Vanilla | server resmi Mojang |
+| Paper | performa + plugin Bukkit/Spigot/Paper |
+| Purpur | fork Paper, fitur gameplay tambahan |
+| Fabric | mod loader (butuh mod di folder `mods/`) |
+| Velocity | proxy — pemain masuk ke Velocity, backend server lain |
 
-## Keeping the server Alive
+Versi diambil dari API `mcutils.com` (Bedrock dari `minecraft.wiki`).
 
-There's only **ONE** way to keep your server online longer than 20 minutes:
+## JDK otomatis (SDKMAN, user `minecraft`)
 
-- You must Keep your browser open to keep your server online. This so the shell doesn't get terminated when it's unused or the browser is closed.
+| Versi Minecraft | JDK |
+|---|---|
+| ≥ 26.1 | JDK 25 (`25.0.3-ms`) |
+| ≥ 1.20.6 | JDK 21 (`21.0.2-open`) |
+| ≥ 1.18 | JDK 17 (`17.0.18-tem`) |
+| < 1.18 | JDK 8 (`8.0.472-tem`) |
+| Velocity | JDK 21 |
 
-_(Don't worry, your device that is being used to host your server isn't affected from the intensity of your server.)_
+## Batas & tips
 
-If you have any method the would possibly keep the server alive 24/7, feel free to **Fork** this project and request a **Pull** to this project. Any help will be greatly appreciated.
+- RAM server total jangan melebihi RAM VPS (cek `free -h`; default = setengah RAM total).
+- Cloud Shell tidak lagi didukung — script ini mengasumsikan systemd + sudo.
+- Cracked/offline: `server.properties` → `online-mode=false`, lalu `./start`.
 
-## Limitation of this project
+## Bantuan
 
-### Google Cloud Shell Quota
-
-While I was editing this project, I notice that Google has added a quota for each Cloud Shell uses and you can only host your server for the max of `50` hours per `Week`.
-Once you used all of the hours, you can't use it again until next week.
-
-### No Dedicated IP
-
-Sadly you can't use the host IP into your dedicated IP as it won't let you join that server, you can only join your server by the generated dedicated IP provided by **playit.gg**. If you know how to reverse proxy the tunnel system, you _can_ actually use the host IP to make a dedicated IP for your server but I highly doubt that would ever happen.
-
-### Mixed Server Specs
-
-Each Cloud Shell session will have different specs of your server based on your physical location so you won't always get the best performance of your server but good news being that it's always the range between `8GB` to `16GB` so you won't have to worry about lag when playing in the server with high processing in your server.
-
-## Conclusion
-
-Now you can host your very own Minecraft Server for both Java & Bedrock fast and easy and it won't cost you a single penny to make a fast and strong server. Best of all, IT'S FOREVER! Feel free to leave any requests you would like me to add into the project. If you have any issues, go to the [**Issues**](https://github.com/hapis1703/minecraftserver/issues) tab and submit a issue there.
+Submit issue: https://github.com/hapis1703/minecraftserver/issues

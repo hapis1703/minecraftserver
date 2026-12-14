@@ -1,1 +1,20 @@
-bash <(curl -s https://raw.githubusercontent.com/hapis1703/minecraftserver/main/stopScript)
+#!/bin/bash
+# Stop server ini (dan Geyser standalone-nya) via systemd.
+# playit TIDAK dimatikan (global, dipakai banyak server).
+# Env opsional: SERVER_NAME (default: isi .mcname / nama folder)
+set -e
+GREEN="\e[32m"; CYAN="\e[36m"; YELLOW="\e[33m"; RED="\e[31m"; RESET="\e[0m"
+SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+
+SERVER_NAME="${SERVER_NAME:-$(cat .mcname 2>/dev/null || basename "$PWD")}"
+SVC="minecraft-$SERVER_NAME"
+GEY="geyser-$SERVER_NAME"
+
+# Geyser mati dulu agar tidak reconnect ke server yang mati
+if [ "$(cat .mcgeyser 2>/dev/null)" = "standalone" ]; then
+    $SUDO systemctl stop "$GEY" 2>/dev/null || true
+fi
+$SUDO systemctl stop "$SVC" 2>/dev/null || true
+
+echo -e "${GREEN}✔ Server '$SERVER_NAME' dihentikan${RESET}"
+echo -e "${YELLOW}Mulai lagi: ./start   (playit tetap jalan)${RESET}"

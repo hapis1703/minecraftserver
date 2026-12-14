@@ -1,70 +1,189 @@
 #!/bin/bash
-export THIS_DIR=$PWD
+# Installer Java: Vanilla / Paper / Purpur / Fabric / Velocity (proxy)
+# Env: SERVER_NAME, SERVER_DIR, JAVA_TYPE, MC_VERSION, RAM, PORT
+set -e
 export DEBIAN_FRONTEND=noninteractive
+REPO="${REPO:-https://raw.githubusercontent.com/hapis1703/minecraftserver/main}"
+BASE_DIR="${BASE_DIR:-/opt/minecraft}"
+SERVER_NAME="${SERVER_NAME:-survival}"
+SERVER_DIR="${SERVER_DIR:-$BASE_DIR/$SERVER_NAME}"
+export SERVER_NAME SERVER_DIR BASE_DIR REPO
 
-GREEN="\e[32m"
-CYAN="\e[36m"
-YELLOW="\e[33m"
-RED="\e[31m"
-GRAY="\e[90m"
-RESET="\e[0m"
+GREEN="\e[32m"; CYAN="\e[36m"; YELLOW="\e[33m"; RED="\e[31m"; RESET="\e[0m"
+SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 
 clear
 echo -e "${CYAN}╔══════════════════════════════════════╗"
-echo -e "║   Minecraft Java Server Installer   ║"
+echo -e "║   Minecraft Java Server Installer     ║"
 echo -e "╚══════════════════════════════════════╝${RESET}"
 
-# ===== DEPENDENSI =====
-echo -e "${CYAN}> Memperbarui sistem & memasang alat...${RESET}"
-sudo apt update -qq
-sudo apt install -y -qq screen neofetch curl
+# ===== FUNGSI =====
+version_ge() { # true jika $1 >= $2
+    local IFS=.; local i ver1=($1) ver2=($2)
+    for ((i=0; i<${#ver1[@]} || i<${#ver2[@]}; i++)); do
+        local v1=${ver1[i]:-0} v2=${ver2[i]:-0}
+        ((10#$v1 > 10#$v2)) && return 0
+        ((10#$v1 < 10#$v2)) && return 1
+    done
+    return 0
+}
+next_port() {
+    local p=$1
+    while grep -qx "$p" /opt/minecraft/*/.mcport 2>/dev/null; do p=$((p+1)); done
+    echo "$p"
+}
+fetch_helpers() {
+    for f in start stop update backup; do
+        curl -s "$REPO/$f" -o "$SERVER_DIR/$f" 2>/dev/null || true
+        [ -f "$SERVER_DIR/$f" ] && chmod +x "$SERVER_DIR/$f"
+    done
+    dos2unix "$SERVER_DIR"/start "$SERVER_DIR"/stop "$SERVER_DIR"/update "$SERVER_DIR"/backup >/dev/null 2>&1 || true
+}
+setup_backup_cron() {
+    echo "0 4 * * * root /bin/bash $SERVER_DIR/backup" | $SUDO tee "/etc/cron.d/minecraft-$SERVER_NAME-backup" >/dev/null
+    $SUDO chmod 644 "/etc/cron.d/minecraft-$SERVER_NAME-backup"
+}
 
-echo ""
-echo -e "${YELLOW}INFO:${RESET} Menggunakan API mcutils.com"
-echo -e "${GRAY}Versi yang tersedia mungkin terbatas${RESET}"
-echo ""
-
-# ===== MENU =====
-echo -e "${CYAN}Pilih tipe server:${RESET}"
-echo ""
-echo -e "  [1] Vanilla"
-echo -e "  [2] Paper"
-echo ""
-read -rp "Pilihan [1-2]: " SERVER_TYPE
-
-case "$SERVER_TYPE" in
-    1)
-        echo -e "${GREEN}> Memasang Vanilla Server${RESET}"
-        bash <(curl -s https://raw.githubusercontent.com/hapis1703/minecraftserver/main/Java/vanilla)
-        ;;
-    2)
-        echo -e "${GREEN}> Memasang Paper Server${RESET}"
-        bash <(curl -s https://raw.githubusercontent.com/hapis1703/minecraftserver/main/Java/paper)
-        ;;
-    *)
-        echo -e "${RED}> Pilihan tidak valid. Mengulang installer...${RESET}"
-        sleep 1
-        bash <(curl -s https://raw.githubusercontent.com/hapis1703/minecraftserver/main/installJava)
-        exit 1
-        ;;
+# ===== MENU TIPE JAVA =====
+JAVA_TYPE="${JAVA_TYPE:-}"
+if [ -z "$JAVA_TYPE" ]; then
+    echo -e "${CYAN}Pilih tipe server Java:${RESET}"
+    echo ""
+    echo "  [1] Vanilla"
+    echo "  [2] Paper"
+    echo "  [3] Purpur"
+    echo "  [4] Fabric"
+    echo "  [5] Velocity (proxy)"
+    echo ""
+    read -rp "Pilihan [1-5]: " JAVA_TYPE
+fi
+case "$JAVA_TYPE" in
+    1|vanilla) JAVA_TYPE=vanilla ;;
+    2|paper)   JAVA_TYPE=paper ;;
+    3|purpur)  JAVA_TYPE=purpur ;;
+    4|fabric)  JAVA_TYPE=fabric ;;
+    5|velocity) JAVA_TYPE=velocity ;;
+    *) echo -e "${RED}> Pilihan tidak valid${RESET}"; exit 1 ;;
 esac
 
-# ===== PLAYIT.GG =====
-echo -e "\n${CYAN}> Memasang Playit.gg...${RESET}"
+# ===== DEPENDENSI & DOWNLOAD =====
+$SUDO apt update -qq >/dev/null 2>&1 || true
+$SUDO apt install -y -qq curl wget jq openssl >/dev/null 2>&1 || true
+$SUDO mkdir -p "$SERVER_DIR"
+echo -e "${GREEN}> Memasang ${JAVA_TYPE} ke ${SERVER_DIR}...${RESET}"
+bash <(curl -s "$REPO/Java/$JAVA_TYPE")
 
-cd ..
+MC_VERSION=$(cat "$SERVER_DIR/.mcversion" 2>/dev/null || echo "")
+JAR="server.jar"; [ "$JAVA_TYPE" = "velocity" ] && JAR="velocity.jar"
+[ -f "$SERVER_DIR/$JAR" ] || { echo -e "${RED}> Unduhan gagal: $JAR tidak ditemukan${RESET}"; exit 1; }
 
-curl -SsL https://playit-cloud.github.io/ppa/key.gpg \
-    | gpg --dearmor \
-    | sudo tee /etc/apt/trusted.gpg.d/playit.gpg >/dev/null
+# ===== JDK BERDASARKAN VERSI =====
+if [ "$JAVA_TYPE" = "velocity" ] || [ -z "$MC_VERSION" ]; then
+    JAVA_VERSION="21.0.2-open"; JAVA_LABEL="JDK 21"
+elif version_ge "$MC_VERSION" "26.1"; then
+    JAVA_VERSION="25.0.3-ms"; JAVA_LABEL="JDK 25"
+elif version_ge "$MC_VERSION" "1.20.6"; then
+    JAVA_VERSION="21.0.2-open"; JAVA_LABEL="JDK 21"
+elif version_ge "$MC_VERSION" "1.18"; then
+    JAVA_VERSION="17.0.18-tem"; JAVA_LABEL="JDK 17"
+else
+    JAVA_VERSION="8.0.472-tem"; JAVA_LABEL="JDK 8"
+fi
+echo -e "  Versi: ${GREEN}${MC_VERSION:-latest}${RESET} → ${GREEN}${JAVA_LABEL}${RESET} (${JAVA_VERSION})"
 
-echo "deb [signed-by=/etc/apt/trusted.gpg.d/playit.gpg] https://playit-cloud.github.io/ppa/data ./" \
-    | sudo tee /etc/apt/sources.list.d/playit-cloud.list >/dev/null
+# ===== RAM =====
+MEM_GB=$(awk '/MemTotal/ {printf "%.0f", $2/1024/1024}' /proc/meminfo)
+DEF_RAM=$(( MEM_GB / 2 )); [ "$DEF_RAM" -lt 2 ] && DEF_RAM=2
+RAM_IN="${RAM:-}"
+if [ -z "$RAM_IN" ]; then
+    read -rp "Alokasi RAM maksimum [${DEF_RAM}G]: " RAM_IN
+    RAM_IN="${RAM_IN:-${DEF_RAM}G}"
+fi
+RAM_NUM=$(echo "$RAM_IN" | tr -cd '0-9')
+[ -z "$RAM_NUM" ] && RAM_NUM=$DEF_RAM
+[ "$RAM_NUM" -gt 128 ] && RAM_NUM=$(( RAM_NUM / 1024 ))  # dianggap MB
+RAM="${RAM_NUM}G"
+XMS_NUM=$(( RAM_NUM / 2 )); [ "$XMS_NUM" -lt 1 ] && XMS_NUM=1
+XMS="${XMS_NUM}G"
 
-sudo apt update -qq
-sudo apt install -y -qq playit
+# ===== PORT (hindari konflik antar server) =====
+BASE_PORT=25565; [ "$JAVA_TYPE" = "velocity" ] && BASE_PORT=25577
+PORT="${PORT:-$(next_port $BASE_PORT)}"
+
+if [ "$JAVA_TYPE" != "velocity" ]; then
+    PROP="$SERVER_DIR/server.properties"
+    $SUDO bash -c "[ -f '$PROP' ] || printf 'server-port=%s\nonline-mode=true\n' '$PORT' > '$PROP'"
+    $SUDO sed -i "s/^server-port=.*/server-port=$PORT/" "$PROP"
+    $SUDO grep -q '^server-port=' "$PROP" || echo "server-port=$PORT" | $SUDO tee -a "$PROP" >/dev/null
+    [ -f "$SERVER_DIR/eula.txt" ] || echo "eula=true" | $SUDO tee "$SERVER_DIR/eula.txt" >/dev/null
+else
+    [ -f "$SERVER_DIR/forwarding-secret.txt" ] || openssl rand -hex 32 | $SUDO tee "$SERVER_DIR/forwarding-secret.txt" >/dev/null
+fi
+
+# ===== SDKMAN + JDK (user minecraft) =====
+MC_HOME=$(getent passwd minecraft | cut -d: -f6); [ -z "$MC_HOME" ] && MC_HOME=/home/minecraft
+if [ ! -s "$MC_HOME/.sdkman/bin/sdkman-init.sh" ]; then
+    echo -e "${CYAN}> Memasang SDKMAN (user minecraft)...${RESET}"
+    $SUDO -u minecraft bash -c 'curl -s "https://get.sdkman.io" | bash >/dev/null'
+fi
+if [ ! -d "$MC_HOME/.sdkman/candidates/java/$JAVA_VERSION" ]; then
+    echo -e "${CYAN}> Memasang ${JAVA_LABEL}...${RESET}"
+    $SUDO -u minecraft bash -c "source \"\$HOME/.sdkman/bin/sdkman-init.sh\"; sdk install java $JAVA_VERSION >/dev/null"
+fi
+JAVA_BIN="$MC_HOME/.sdkman/candidates/java/$JAVA_VERSION/bin/java"
+
+# ===== META =====
+echo "$SERVER_NAME" | $SUDO tee "$SERVER_DIR/.mcname" >/dev/null
+echo "$JAVA_TYPE" | $SUDO tee "$SERVER_DIR/.mctype" >/dev/null
+echo "$MC_VERSION" | $SUDO tee "$SERVER_DIR/.mcversion" >/dev/null
+echo "$RAM" | $SUDO tee "$SERVER_DIR/.mcmem" >/dev/null
+echo "$XMS" | $SUDO tee "$SERVER_DIR/.mcxms" >/dev/null
+echo "$JAVA_VERSION" | $SUDO tee "$SERVER_DIR/.mcjava" >/dev/null
+echo "$PORT" | $SUDO tee "$SERVER_DIR/.mcport" >/dev/null
+
+# ===== SYSTEMD SERVICE =====
+NOGUI=" nogui"; [ "$JAVA_TYPE" = "velocity" ] && NOGUI=""
+cat <<EOF | $SUDO tee "/etc/systemd/system/minecraft-$SERVER_NAME.service" >/dev/null
+[Unit]
+Description=Minecraft $JAVA_TYPE server ($SERVER_NAME)
+After=network.target
+
+[Service]
+Type=simple
+User=minecraft
+WorkingDirectory=$SERVER_DIR
+ExecStart=$JAVA_BIN -Xms$XMS -Xmx$RAM -jar $SERVER_DIR/$JAR$NOGUI
+Restart=on-failure
+RestartSec=10
+SuccessExitStatus=0
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+fetch_helpers
+setup_backup_cron
+$SUDO chown -R minecraft:minecraft "$SERVER_DIR"
+$SUDO systemctl daemon-reload
+$SUDO systemctl enable "minecraft-$SERVER_NAME" >/dev/null 2>&1 || true
+$SUDO systemctl start "minecraft-$SERVER_NAME"
+
+# Velocity: port selain default diterapkan setelah config pertama dibuat
+if [ "$JAVA_TYPE" = "velocity" ] && [ "$PORT" != "25577" ]; then
+    sleep 8
+    if [ -f "$SERVER_DIR/velocity.toml" ]; then
+        $SUDO sed -i "s/^bind = .*/bind = \"[::]:$PORT\"/" "$SERVER_DIR/velocity.toml"
+        $SUDO systemctl restart "minecraft-$SERVER_NAME" || true
+    fi
+fi
 
 echo ""
 echo -e "${GREEN}✔ Instalasi selesai!${RESET}"
-echo -e "${CYAN}> Mulai server dengan:${RESET} ./start"
+echo -e "${CYAN}> Service : minecraft-$SERVER_NAME (port $PORT, RAM $RAM)${RESET}"
+echo -e "${CYAN}> Log     : journalctl -u minecraft-$SERVER_NAME -f${RESET}"
+echo -e "${CYAN}> Tunnel  : journalctl -u playit -f  (klaim agent, Add Tunnel port $PORT)${RESET}"
+echo -e "${CYAN}> Mulai   : cd $SERVER_DIR && ./start${RESET}"
 echo ""

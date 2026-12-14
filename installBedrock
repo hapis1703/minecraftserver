@@ -1,57 +1,72 @@
 #!/bin/bash
+# Installer Bedrock Dedicated Server (systemd)
+# Env: SERVER_NAME, SERVER_DIR, VERSION_INDEX (1 = terbaru), PORT
 set -e
 export DEBIAN_FRONTEND=noninteractive
+REPO="${REPO:-https://raw.githubusercontent.com/hapis1703/minecraftserver/main}"
+BASE_DIR="${BASE_DIR:-/opt/minecraft}"
+SERVER_NAME="${SERVER_NAME:-bedrock}"
+SERVER_DIR="${SERVER_DIR:-$BASE_DIR/$SERVER_NAME}"
+export SERVER_NAME SERVER_DIR BASE_DIR REPO
 
-# ===== COLORS =====
-GREEN="\e[32m"
-CYAN="\e[36m"
-YELLOW="\e[33m"
-RED="\e[31m"
-RESET="\e[0m"
+GREEN="\e[32m"; CYAN="\e[36m"; YELLOW="\e[33m"; RED="\e[31m"; RESET="\e[0m"
+SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 
 clear
 echo -e "${CYAN}======================================"
 echo "   Bedrock Dedicated Server Installer"
 echo -e "======================================${RESET}"
 
-# ===== DEPENDENCIES =====
-sudo apt install -y -qq curl wget unzip grep sed >/dev/null
+next_port() {
+    local p=$1
+    while grep -qx "$p" /opt/minecraft/*/.mcport 2>/dev/null; do p=$((p+1)); done
+    echo "$p"
+}
+fetch_helpers() {
+    for f in start stop update backup; do
+        curl -s "$REPO/$f" -o "$SERVER_DIR/$f" 2>/dev/null || true
+        [ -f "$SERVER_DIR/$f" ] && chmod +x "$SERVER_DIR/$f"
+    done
+    dos2unix "$SERVER_DIR"/start "$SERVER_DIR"/stop "$SERVER_DIR"/update "$SERVER_DIR"/backup >/dev/null 2>&1 || true
+}
 
-mkdir -p server
-cd server
+# ===== DEPENDENCIES =====
+$SUDO apt update -qq >/dev/null 2>&1 || true
+$SUDO apt install -y -qq curl wget unzip grep sed libcurl4 >/dev/null 2>&1 || true
+
+$SUDO mkdir -p "$SERVER_DIR"
+cd "$SERVER_DIR" || exit 1
 
 # ===== FETCH VERSION LIST =====
-echo -e "${CYAN}> Fetching Bedrock server versions...${RESET}"
+echo -e "${CYAN}> Mengambil daftar versi Bedrock...${RESET}"
+curl -s "https://minecraft.wiki/w/Bedrock_Dedicated_Server" \
+  | grep -o 'https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-[^"]*\.zip' \
+  | sort -Vr | uniq > versions.txt
 
-curl -s https://minecraft.wiki/w/Bedrock_Dedicated_Server \
-| grep -o 'https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-[^"]*\.zip' \
-| sort -Vr \
-| uniq > versions.txt
-
-if [[ ! -s versions.txt ]]; then
-    echo -e "${RED}> Failed to fetch version list${RESET}"
+if [ ! -s versions.txt ]; then
+    echo -e "${RED}> Gagal mengambil daftar versi (minecraft.wiki tidak terjangkau)${RESET}"
     exit 1
 fi
 
 mapfile -t VERSIONS < versions.txt
 TOTAL=${#VERSIONS[@]}
 
-# ===== SHOW MENU =====
 echo ""
-echo -e "${YELLOW}Available Versions:${RESET}"
+echo -e "${YELLOW}Versi tersedia:${RESET}"
 echo ""
-
 for i in "${!VERSIONS[@]}"; do
     VERSION=$(echo "${VERSIONS[$i]}" | sed -E 's/.*bedrock-server-(.*)\.zip/\1/')
     printf " [%02d] %s\n" "$((i+1))" "$VERSION"
 done
 
-echo ""
-read -rp "Select version [1-${TOTAL}]: " CHOICE
-
+CHOICE="${VERSION_INDEX:-}"
+if [ -z "$CHOICE" ]; then
+    read -rp "Pilih versi [1-${TOTAL}] (default: 1): " CHOICE
+    CHOICE="${CHOICE:-1}"
+fi
 if ! [[ "$CHOICE" =~ ^[0-9]+$ ]] || (( CHOICE < 1 || CHOICE > TOTAL )); then
-    echo -e "${RED}> Invalid selection${RESET}"
-    exit 1
+    echo -e "${YELLOW}> Pilihan tidak valid, memakai versi terbaru${RESET}"
+    CHOICE=1
 fi
 
 DOWNLOAD_URL="${VERSIONS[$((CHOICE-1))]}"
@@ -59,27 +74,73 @@ VERSION_SELECTED=$(echo "$DOWNLOAD_URL" | sed -E 's/.*bedrock-server-(.*)\.zip/\
 FILE_NAME="bedrock-server-${VERSION_SELECTED}.zip"
 
 echo ""
-echo -e "${GREEN}> Selected version: ${VERSION_SELECTED}${RESET}"
-echo -e "${CYAN}> Downloading server...${RESET}"
+echo -e "${GREEN}> Versi dipilih: ${VERSION_SELECTED}${RESET}"
+echo -e "${CYAN}> Mengunduh server...${RESET}"
 
 # ===== BACKUP CONFIG =====
 for f in server.properties permissions.json whitelist.json; do
-    [[ -f $f ]] && cp "$f" "$f.bak"
+    [ -f "$f" ] && cp "$f" "$f.bak"
 done
 
 # ===== DOWNLOAD & EXTRACT =====
-wget -q "$DOWNLOAD_URL" -O "$FILE_NAME"
-unzip -oq "$FILE_NAME"
-rm "$FILE_NAME"
+$SUDO wget -q "$DOWNLOAD_URL" -O "$FILE_NAME"
+$SUDO unzip -oq "$FILE_NAME"
+rm -f "$FILE_NAME" versions.txt
 
 # ===== RESTORE CONFIG =====
 for f in server.properties permissions.json whitelist.json; do
-    [[ -f $f.bak ]] && mv "$f.bak" "$f"
+    [ -f "$f.bak" ] && mv "$f.bak" "$f"
 done
-
 chmod +x bedrock_server
 
+# ===== PORT =====
+PORT="${PORT:-$(next_port 19132)}"
+if [ -f server.properties ]; then
+    sed -i "s/^server-port=.*/server-port=$PORT/" server.properties
+    sed -i "s/^server-portv6=.*/server-portv6=$PORT/" server.properties
+fi
+
+# ===== META =====
+echo "$SERVER_NAME" | $SUDO tee "$SERVER_DIR/.mcname" >/dev/null
+echo "bedrock" | $SUDO tee "$SERVER_DIR/.mctype" >/dev/null
+echo "$VERSION_SELECTED" | $SUDO tee "$SERVER_DIR/.mcversion" >/dev/null
+echo "$PORT" | $SUDO tee "$SERVER_DIR/.mcport" >/dev/null
+
+# ===== SYSTEMD SERVICE =====
+cat <<EOF | $SUDO tee "/etc/systemd/system/minecraft-$SERVER_NAME.service" >/dev/null
+[Unit]
+Description=Minecraft Bedrock server ($SERVER_NAME)
+After=network.target
+
+[Service]
+Type=simple
+User=minecraft
+WorkingDirectory=$SERVER_DIR
+ExecStart=$SERVER_DIR/bedrock_server
+Restart=on-failure
+RestartSec=10
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# ===== BACKUP CRON =====
+echo "0 4 * * * root /bin/bash $SERVER_DIR/backup" | $SUDO tee "/etc/cron.d/minecraft-$SERVER_NAME-backup" >/dev/null
+$SUDO chmod 644 "/etc/cron.d/minecraft-$SERVER_NAME-backup"
+
+fetch_helpers
+$SUDO chown -R minecraft:minecraft "$SERVER_DIR"
+$SUDO systemctl daemon-reload
+$SUDO systemctl enable "minecraft-$SERVER_NAME" >/dev/null 2>&1 || true
+$SUDO systemctl start "minecraft-$SERVER_NAME"
+
 echo ""
-echo -e "${GREEN}✔ Bedrock Server ${VERSION_SELECTED} installed successfully${RESET}"
-echo -e "${CYAN}> Run ./start to launch the server${RESET}"
+echo -e "${GREEN}✔ Bedrock Server ${VERSION_SELECTED} terpasang${RESET}"
+echo -e "${CYAN}> Service : minecraft-$SERVER_NAME (port UDP $PORT)${RESET}"
+echo -e "${CYAN}> Log     : journalctl -u minecraft-$SERVER_NAME -f${RESET}"
+echo -e "${CYAN}> Tunnel  : journalctl -u playit -f  (klaim agent, Add Tunnel port $PORT UDP)${RESET}"
+echo -e "${CYAN}> Mulai   : cd $SERVER_DIR && ./start${RESET}"
 echo ""

@@ -1,0 +1,67 @@
+#!/bin/bash
+# Installer Velocity proxy (API mcutils.com)
+set -e
+export DEBIAN_FRONTEND=noninteractive
+REPO="${REPO:-https://raw.githubusercontent.com/hapis1703/minecraftserver/main}"
+BASE_DIR="${BASE_DIR:-/opt/minecraft}"
+SERVER_NAME="${SERVER_NAME:-velocity}"
+SERVER_DIR="${SERVER_DIR:-$BASE_DIR/$SERVER_NAME}"
+export SERVER_NAME SERVER_DIR BASE_DIR REPO
+
+GREEN="\e[32m"; CYAN="\e[36m"; YELLOW="\e[33m"; RED="\e[31m"; RESET="\e[0m"
+SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+
+$SUDO apt update -qq >/dev/null 2>&1 || true
+$SUDO apt install -y -qq curl jq wget >/dev/null 2>&1 || true
+
+$SUDO mkdir -p "$SERVER_DIR"
+cd "$SERVER_DIR" || exit 1
+
+PROJECT="velocity"
+SERVER_JARFILE="velocity.jar"
+
+echo -e "${CYAN}> Mengambil daftar versi Velocity...${RESET}"
+MCUTILS_API=$(curl -s "https://mcutils.com/api/server-jars/${PROJECT}")
+TOTAL=$(echo "$MCUTILS_API" | jq length)
+
+if [[ "$TOTAL" -eq 0 ]]; then
+    echo -e "${RED}> Tidak ada versi ditemukan${RESET}"
+    exit 1
+fi
+
+echo -e "\n${YELLOW}Versi Velocity yang tersedia:${RESET}"
+for i in $(seq 0 $((TOTAL - 1))); do
+    VERSION=$(echo "$MCUTILS_API" | jq -r ".[$i].version")
+    printf " [%d] %s\n" "$((i + 1))" "$VERSION"
+done
+
+echo ""
+SELECTED="${VERSION_INDEX:-}"
+if [ -z "$SELECTED" ]; then
+    read -rp "Pilih versi [1-${TOTAL}] (default: 1): " SELECTED
+    SELECTED="${SELECTED:-1}"
+fi
+
+if ! [[ "$SELECTED" =~ ^[0-9]+$ ]] || (( SELECTED < 1 || SELECTED > TOTAL )); then
+    echo -e "${RED}> Pilihan tidak valid, menggunakan versi terbaru.${RESET}"
+    SELECTED=1
+fi
+
+INDEX=$((SELECTED - 1))
+VELOCITY_VERSION=$(echo "$MCUTILS_API" | jq -r ".[$INDEX].version")
+DOWNLOAD_URL=$(echo "$MCUTILS_API" | jq -r ".[$INDEX].url")/download
+
+echo -e "\n${GREEN}> Versi dipilih: ${VELOCITY_VERSION}${RESET}"
+
+if [[ -f "$SERVER_JARFILE" ]]; then
+    mv "$SERVER_JARFILE" "${SERVER_JARFILE}.old"
+fi
+
+echo -e "${CYAN}> Mengunduh velocity jar...${RESET}"
+wget -q "$DOWNLOAD_URL" -O "$SERVER_JARFILE"
+
+# Catat versi (bukan versi Minecraft; installJava memaksa JDK 21 untuk velocity)
+echo "$VELOCITY_VERSION" > .mcversion
+$SUDO chown minecraft:minecraft .mcversion 2>/dev/null || true
+
+echo -e "${GREEN}> Velocity server berhasil dipasang!${RESET}"

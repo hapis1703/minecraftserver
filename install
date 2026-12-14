@@ -1,55 +1,131 @@
 #!/bin/bash
+# Minecraft Server Installer untuk Ubuntu VPS (multi-server, systemd)
+# Non-interaktif:  SERVER_NAME=survival SERVER_TYPE=java JAVA_TYPE=paper RAM=4G bash install
 set -e
 export DEBIAN_FRONTEND=noninteractive
+BASE_DIR="${BASE_DIR:-/opt/minecraft}"
+REPO="https://raw.githubusercontent.com/hapis1703/minecraftserver/main"
+export BASE_DIR REPO
 
-# ===== WARNA =====
-GREEN="\e[32m"
-CYAN="\e[36m"
-YELLOW="\e[33m"
-RED="\e[31m"
-RESET="\e[0m"
+GREEN="\e[32m"; CYAN="\e[36m"; YELLOW="\e[33m"; RED="\e[31m"; RESET="\e[0m"
+SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 
-# ===== BOX =====
 clear
 echo -e "${CYAN}╔══════════════════════════════════════╗"
-echo -e "║   Minecraft Server Installer        ║"
+echo -e "║   Minecraft Server Installer (VPS)    ║"
 echo -e "╚══════════════════════════════════════╝${RESET}"
-echo ""
-echo -e "${YELLOW}[1] Java Server"
-echo "[2] Bedrock Server${RESET}"
-echo ""
-read -rp "Pilih tipe server [1-2]: " SERVER_TYPE
 
-echo -e "\n${CYAN}> Memperbarui sistem...${RESET}"
-sudo apt update -qq
-sudo apt upgrade -y -qq
+[ -z "$SUDO" ] || echo -e "${YELLOW}> Banyak langkah butuh sudo.${RESET}"
 
-echo -e "${CYAN}> Memasang dependensi dasar...${RESET}"
-sudo apt install -y -qq curl wget dos2unix python3-pip screen
+# ===== NAMA SERVER =====
+SERVER_NAME="${SERVER_NAME:-}"
+while [ -z "$SERVER_NAME" ]; do
+    read -rp "Nama server (huruf kecil, tanpa spasi) [survival]: " SERVER_NAME
+    SERVER_NAME="${SERVER_NAME:-survival}"
+done
+SERVER_NAME=$(echo "$SERVER_NAME" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9-')
+[ -z "$SERVER_NAME" ] && SERVER_NAME="survival"
+SERVER_DIR="$BASE_DIR/$SERVER_NAME"
+export SERVER_NAME SERVER_DIR
 
-if [[ "$SERVER_TYPE" == "1" ]]; then
-    # ===== JAVA SERVER =====
-    bash <(curl -s https://raw.githubusercontent.com/hapis1703/minecraftserver/main/installJava)
-
-elif [[ "$SERVER_TYPE" == "2" ]]; then
-    # ===== BEDROCK SERVER =====
-    bash <(curl -s https://raw.githubusercontent.com/hapis1703/minecraftserver/main/installBedrock)
-else
-    echo -e "${RED}> Pilihan tidak valid${RESET}"
+if [ -d "$SERVER_DIR" ] && [ -n "$(ls -A "$SERVER_DIR" 2>/dev/null)" ]; then
+    echo -e "${RED}> Server '$SERVER_NAME' sudah ada di $SERVER_DIR${RESET}"
+    echo -e "${YELLOW}> Perbarui dengan: cd $SERVER_DIR && ./update${RESET}"
     exit 1
 fi
 
-# ===== START/STOP SCRIPTS =====
-cd server
-wget -q https://github.com/hapis1703/minecraftserver/raw/main/start -O start
-wget -q https://github.com/hapis1703/minecraftserver/raw/main/stop -O stop
-chmod +x start stop
-dos2unix start stop >/dev/null
+# ===== TIPE SERVER =====
+SERVER_TYPE="${SERVER_TYPE:-}"
+if [ -z "$SERVER_TYPE" ]; then
+    echo ""
+    echo -e "${YELLOW}[1] Java Server${RESET}"
+    echo "[2] Bedrock Server"
+    read -rp "Pilih tipe server [1-2]: " SERVER_TYPE
+fi
+case "$SERVER_TYPE" in
+    1|java|Java|JAVA) SERVER_TYPE=java ;;
+    2|bedrock|Bedrock|BEDROCK) SERVER_TYPE=bedrock ;;
+    *) echo -e "${RED}> Pilihan tidak valid${RESET}"; exit 1 ;;
+esac
+export SERVER_TYPE
 
-# ===== AFK TOOL =====
-pip3 install -q bpytop
+# ===== SISTEM =====
+echo -e "\n${CYAN}> Memperbarui sistem...${RESET}"
+$SUDO apt update -qq
+$SUDO apt upgrade -y -qq
+echo -e "${CYAN}> Memasang dependensi dasar...${RESET}"
+$SUDO apt install -y -qq curl wget jq unzip dos2unix python3-pip ufw tar gzip cron
+
+# ===== USER minecraft =====
+if ! id minecraft &>/dev/null; then
+    $SUDO useradd -m -s /bin/bash minecraft
+    echo -e "${GREEN}> User 'minecraft' dibuat${RESET}"
+fi
+$SUDO mkdir -p "$BASE_DIR"
+$SUDO chown minecraft:minecraft "$BASE_DIR"
+
+# ===== FIREWALL =====
+$SUDO ufw allow 22/tcp >/dev/null 2>&1 || true
+$SUDO ufw allow 25565/tcp >/dev/null 2>&1 || true
+$SUDO ufw allow 25577/tcp >/dev/null 2>&1 || true
+$SUDO ufw allow 19132/udp >/dev/null 2>&1 || true
+if ! $SUDO ufw status 2>/dev/null | grep -q "Status: active"; then
+    echo -e "${CYAN}> Mengaktifkan firewall (SSH + port Minecraft)...${RESET}"
+    $SUDO ufw --force enable >/dev/null 2>&1 || true
+fi
+
+# ===== PLAYIT.GG (global, 1 agent banyak tunnel) =====
+if ! command -v playit &>/dev/null; then
+    echo -e "${CYAN}> Memasang playit.gg...${RESET}"
+    curl -SsL https://playit-cloud.github.io/ppa/key.gpg | gpg --dearmor | $SUDO tee /etc/apt/trusted.gpg.d/playit.gpg >/dev/null
+    echo "deb [signed-by=/etc/apt/trusted.gpg.d/playit.gpg] https://playit-cloud.github.io/ppa/data ./" | $SUDO tee /etc/apt/sources.list.d/playit-cloud.list >/dev/null
+    $SUDO apt update -qq
+    $SUDO apt install -y -qq playit
+fi
+if [ ! -f /etc/systemd/system/playit.service ]; then
+    cat <<'EOF' | $SUDO tee /etc/systemd/system/playit.service >/dev/null
+[Unit]
+Description=playit.gg tunnel agent (Minecraft)
+After=network.target
+
+[Service]
+Type=simple
+User=minecraft
+ExecStart=/usr/bin/playit
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    $SUDO systemctl daemon-reload
+fi
+$SUDO systemctl enable --now playit >/dev/null 2>&1 || true
+echo -e "${GREEN}> playit.gg aktif. Klaim agent: ${CYAN}journalctl -u playit -f${RESET}"
+
+# ===== INSTALL SERVER =====
+$SUDO mkdir -p "$SERVER_DIR"
+$SUDO chown minecraft:minecraft "$SERVER_DIR"
+if [ "$SERVER_TYPE" = "java" ]; then
+    bash <(curl -s "$REPO/installJava")
+else
+    bash <(curl -s "$REPO/installBedrock")
+fi
+
+# ===== AUTO-UPDATE (opsional) =====
+if [ "${AUTO_UPDATE:-0}" = "1" ]; then
+    echo "0 5 * * 1 root /bin/bash $SERVER_DIR/update --apply" | $SUDO tee "/etc/cron.d/minecraft-$SERVER_NAME-autoupdate" >/dev/null
+    $SUDO chmod 644 "/etc/cron.d/minecraft-$SERVER_NAME-autoupdate"
+    echo -e "${GREEN}> Auto-update mingguan aktif (Senin 05:00, restart otomatis)${RESET}"
+fi
 
 echo ""
-echo -e "${GREEN}✔ Instalasi selesai${RESET}"
-echo -e "${CYAN}Gunakan ./start untuk menjalankan server${RESET}"
+echo -e "${GREEN}✔ Instalasi '$SERVER_NAME' selesai${RESET}"
+echo -e "${CYAN}> Status : systemctl status minecraft-$SERVER_NAME${RESET}"
+echo -e "${CYAN}> Log    : journalctl -u minecraft-$SERVER_NAME -f${RESET}"
+echo -e "${CYAN}> Start  : cd $SERVER_DIR && ./start${RESET}"
+echo -e "${CYAN}> Stop   : cd $SERVER_DIR && ./stop${RESET}"
+echo -e "${CYAN}> Geyser : bash <(curl -s $REPO/installGeyser) $SERVER_NAME${RESET}"
 echo ""

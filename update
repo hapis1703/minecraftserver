@@ -1,0 +1,95 @@
+#!/bin/bash
+# Update checker + updater untuk server ini.
+#   ./update           -> cek saja (exit 1 jika ada versi baru)
+#   ./update --apply   -> download versi terbaru, ganti JAR/binary, restart
+# Env opsional: SERVER_NAME, SERVER_DIR (default: isi .mcname / folder ini)
+set -e
+export DEBIAN_FRONTEND=noninteractive
+REPO="https://raw.githubusercontent.com/hapis1703/minecraftserver/main"
+
+GREEN="\e[32m"; CYAN="\e[36m"; YELLOW="\e[33m"; RED="\e[31m"; RESET="\e[0m"
+SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+
+SERVER_NAME="${SERVER_NAME:-$(cat .mcname 2>/dev/null || basename "$PWD")}"
+SERVER_DIR="${SERVER_DIR:-$PWD}"
+TYPE=$(cat .mctype 2>/dev/null || echo "")
+CUR=$(cat .mcversion 2>/dev/null || echo "")
+APPLY=0; [ "$1" = "--apply" ] && APPLY=1
+
+latest_json() { # $1 = project mcutils
+    curl -s "https://mcutils.com/api/server-jars/$1"
+}
+latest_bedrock_url() {
+    curl -s "https://minecraft.wiki/w/Bedrock_Dedicated_Server" \
+      | grep -o 'https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-[^"]*\.zip' \
+      | sort -Vr | uniq | head -1
+}
+
+NEW_VER=""; NEW_URL=""; JAR="server.jar"; BACKUP_CFG=()
+case "$TYPE" in
+    vanilla|paper|purpur|fabric)
+        API=$(latest_json "$TYPE")
+        NEW_VER=$(echo "$API" | jq -r '.[0].version')
+        NEW_URL=$(echo "$API" | jq -r '.[0].url')/download
+        JAR="server.jar"
+        ;;
+    velocity)
+        API=$(latest_json velocity)
+        NEW_VER=$(echo "$API" | jq -r '.[0].version')
+        NEW_URL=$(echo "$API" | jq -r '.[0].url')/download
+        JAR="velocity.jar"
+        ;;
+    bedrock)
+        NEW_URL=$(latest_bedrock_url)
+        NEW_VER=$(echo "$NEW_URL" | sed -E 's/.*bedrock-server-(.*)\.zip/\1/')
+        JAR="bedrock_server"
+        BACKUP_CFG=(server.properties permissions.json whitelist.json)
+        ;;
+    *)
+        echo -e "${RED}> Tipe server tidak dikenal: '${TYPE}'${RESET}"
+        echo -e "${YELLOW}> File meta hilang? Pastikan folder ini hasil instalasi dari ./install${RESET}"
+        exit 1
+        ;;
+esac
+
+if [ -z "$NEW_VER" ] || [ -z "$NEW_URL" ] || [ "$NEW_VER" = "null" ]; then
+    echo -e "${RED}> Gagal mengambil versi terbaru${RESET}"
+    exit 1
+fi
+
+if [ "$CUR" = "$NEW_VER" ]; then
+    echo -e "${GREEN}✔ $SERVER_NAME sudah di versi terbaru (${NEW_VER})${RESET}"
+    exit 0
+fi
+
+echo -e "${YELLOW}> $SERVER_NAME: ${CUR:-?} -> ${NEW_VER} tersedia${RESET}"
+[ "$APPLY" -eq 0 ] && exit 1
+
+# ===== APPLY =====
+cd "$SERVER_DIR" || exit 1
+# Backup config + JAR lama
+for f in "${BACKUP_CFG[@]}"; do [ -f "$f" ] && cp "$f" "$f.bak"; done
+[ -f "$JAR" ] && cp "$JAR" "$JAR.bak"
+
+echo -e "${CYAN}> Menghentikan $SERVER_NAME...${RESET}"
+$SUDO systemctl stop "minecraft-$SERVER_NAME" 2>/dev/null || true
+
+if [ "$TYPE" = "bedrock" ]; then
+    echo -e "${CYAN}> Mengunduh Bedrock ${NEW_VER}...${RESET}"
+    wget -q "$NEW_URL" -O bedrock-server-latest.zip
+    unzip -oq bedrock-server-latest.zip
+    rm -f bedrock-server-latest.zip
+    chmod +x bedrock_server
+else
+    echo -e "${CYAN}> Mengunduh ${TYPE} ${NEW_VER}...${RESET}"
+    wget -q "$NEW_URL" -O "$SERVER_DIR/$JAR"
+fi
+
+# Restore config Bedrock
+for f in "${BACKUP_CFG[@]}"; do [ -f "$f.bak" ] && mv "$f.bak" "$f"; done
+echo "$NEW_VER" > .mcversion
+
+$SUDO chown -R minecraft:minecraft "$SERVER_DIR" 2>/dev/null || true
+echo -e "${GREEN}✔ $SERVER_NAME diperbarui ke ${NEW_VER}${RESET}"
+echo -e "${CYAN}> Memulai ulang...${RESET}"
+$SUDO systemctl start "minecraft-$SERVER_NAME" 2>/dev/null || true
